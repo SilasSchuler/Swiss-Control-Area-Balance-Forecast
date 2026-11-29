@@ -22,6 +22,7 @@ SWGR_DATA_DIR = DATA_DIR / "SWGR"
 load_dotenv(REPO_ROOT / ".env")
 
 RAW_BUCKET = "raw"
+FEATURES_BUCKET = "features"
 
 @dataclass(frozen=True)
 class Settings:

@@ -64,7 +64,7 @@ class IngestionRun:
         self.conn = conn
         self.source = source
         self.mode = mode
-        self.snapshot_date = datetime.now(timezone.utc).date()
+        self.snapshot_date = snapshot_date or datetime.now(timezone.utc).date()
         self.rows_loaded: int | None = None
         self.message: str | None = None
         self._log_id: int | None = None
@@ -73,14 +73,12 @@ class IngestionRun:
         with self.conn.cursor() as cur:
             
             # Figure out what to log now.
-            cur.execute(
-                """
+            cur.execute("""
                 INSERT INTO raw.ingestion_log (source, mode, snapshot_date, status)
                 VALUES (%s, %s, %s, 'running')
                 RETURNING id
                 """,
-                (self.source, self.mode, self.snapshot_date),
-            )
+                (self.source, self.mode, self.snapshot_date),)
             self._log_id = cur.fetchone()[0]
         self.conn.commit()
         return self
@@ -91,17 +89,13 @@ class IngestionRun:
         status = "success" if exc_type is None else "failed"
         message = self.message
         if exc_val is not None:
-            message = "".join(
-                traceback.format_exception(exc_type, exc_val, exc_tb)
-            )[-4000:]
+            message = "".join(traceback.format_exception(exc_type, exc_val, exc_tb))[-4000:]
         with self.conn.cursor() as cur:
-            cur.execute(
-                """
+            cur.execute("""
                 UPDATE raw.ingestion_log
                    SET finished_at = now(), status = %s, rows_loaded = %s, message = %s
                  WHERE id = %s
                 """,
-                (status, self.rows_loaded, message, self._log_id),
-            )
+                (status, self.rows_loaded, message, self._log_id),)
         self.conn.commit()
         return False  # never swallow exceptions

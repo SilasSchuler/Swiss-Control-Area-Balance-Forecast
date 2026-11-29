@@ -8,11 +8,15 @@ therefore be >= MIN_LAG, or it would use a value that does not exist at T.
 Tables written (full refresh, safe to re-run):
   clean.control_area_balance      ts_utc, imbalance, price
   features.control_area_features  ts_utc, target, lagged values, calendar
+Feature snapshot written to object storage (the feature store, see repository.py):
+  features/control-area-features/date=YYYY-MM-DD/features.parquet
+  --no-export skips it, so a restore check never overwrites a stored table.
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import argparse
+from datetime import date, datetime, timezone
 from .db import IngestionRun, get_conn
 
 import pandas as pd
@@ -138,12 +142,17 @@ def replace_table(conn, table: str, df: pd.DataFrame) -> None:
     conn.commit()
 
 
-def main() -> None:
+def main(today: date | None = None) -> None:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--no-export", action="store_true", help="do not write the feature snapshot to object storage")
+    args = p.parse_args()
+
+    from .repository import FeatureSnapshotRepository
+    from .storage import get_client
+
+    today = today or datetime.now(timezone.utc).date()
     conn = get_conn()
-    
     try:
-        today = datetime.now(timezone.utc).date()
-        
         with IngestionRun(conn, "swissgrid_transform", "full", snapshot_date=today) as run:
             with conn.cursor() as cur:
                 cur.execute(
@@ -159,12 +168,15 @@ def main() -> None:
             features = build_features(clean)
             replace_table(conn, "clean.control_area_balance", clean)
             replace_table(conn, "features.control_area_features", features)
+            exported = "not exported" if args.no_export else (
+                FeatureSnapshotRepository(get_client()).save(today, features)
+            )
 
             run.rows_loaded = len(features)
             run.message = (
                 f"{clean.index.min()} to {clean.index.max()}; "
                 f"missing imbalance: {int(clean['imbalance'].isna().sum())}, "
-                f"missing price: {int(clean['price'].isna().sum())}"
+                f"missing price: {int(clean['price'].isna().sum())}; {exported}"
             )
         print(f"transform: ok, {len(features)} rows, {run.message}")
     finally:

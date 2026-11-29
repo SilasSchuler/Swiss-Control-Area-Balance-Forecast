@@ -9,11 +9,14 @@ dependencies = [
     "boto3>=1.43.114",
     "dotenv>=0.9.9",
     "google-cloud-storage>=3.17.1",
+    "lightgbm>=4.7.0",
     "numpy>=2.5.3",
+    "optuna>=5.1.0",
     "pandas>=3.0.6",
     "psycopg2>=2.9.13",
     "pyarrow>=26.0.1",
     "requests>=2.34.2",
+    "scikit-learn>=1.9.1",
 ]
 
 [build-system]
@@ -26,5 +29,7 @@ packages = ["src"]
 [dependency-groups]
 dev = [
     "ipykernel>=7.4.0",
+    "matplotlib>=3.11.2",
+    "nbconvert>=7.17.2",
     "pytest>=9.1.1",
 ]

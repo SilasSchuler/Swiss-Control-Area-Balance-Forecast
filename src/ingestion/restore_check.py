@@ -11,6 +11,7 @@ Exits 1 on any mismatch.
 
 from __future__ import annotations
 
+import argparse
 import sys
 
 import pandas as pd
@@ -47,6 +48,7 @@ def compare_features(stored: pd.DataFrame, rebuilt: pd.DataFrame) -> list[str]:
 
 
 def main() -> int:
+    argparse.ArgumentParser(description=__doc__.splitlines()[0]).parse_args()
     store = get_client()
     raw_repo = RawSnapshotRepository(store)
     feature_repo = FeatureSnapshotRepository(store)

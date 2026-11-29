@@ -1,7 +1,7 @@
 [project]
 name = "swiss-control-area-balance-forecast"
 version = "0.1.0"
-description = "Add your description here"
+description = "The project forecasts the imbalance of the Swiss control area (Ausgleichsenergie) using data published daily by Swissgrid, retraining the model every day and serving the latest forecast on a small dashboard"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
@@ -9,7 +9,6 @@ dependencies = [
     "boto3>=1.43.114",
     "dotenv>=0.9.9",
     "google-cloud-storage>=3.17.1",
-    "ipykernel>=7.3.0",
     "numpy>=2.5.3",
     "pandas>=3.0.6",
     "psycopg2>=2.9.13",
@@ -26,5 +25,6 @@ packages = ["src"]
 
 [dependency-groups]
 dev = [
+    "ipykernel>=7.4.0",
     "pytest>=9.1.1",
 ]

@@ -1,3 +1,10 @@
-FROM python:3.12-slim-bookworm
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/uv
-RUN uv pip install --system --no-cache mlflow==3.17.0 psycopg2-binary boto3
+# MLflow tracking server: local compose stack now, Cloud Run later (MS3).
+# Every version is pinned so a rebuild gives the same server.
+# google-cloud-storage lets the Cloud Run server keep artifacts under gs://.
+FROM python:3.12.16-slim-bookworm
+COPY --from=ghcr.io/astral-sh/uv:0.13.8 /uv /bin/uv
+RUN uv pip install --system --no-cache \
+    mlflow==3.17.0 \
+    psycopg2-binary==2.9.13 \
+    boto3==1.44.13 \
+    google-cloud-storage==3.17.2

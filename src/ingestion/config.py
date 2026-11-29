@@ -3,8 +3,8 @@
 Works in both run modes:
 - host (`uv run ...`): loads .env from the repo root, services reached via
   the localhost port mappings (127.0.0.1:5432 / 127.0.0.1:9000).
-- container (`docker compose run ingestion ...`): compose injects the env
-  vars; services reached via the docker network names.
+- container (`docker compose --profile pipeline run --rm pipeline ...`):
+  compose injects the env vars; services reached via the docker network names.
 """
 
 from __future__ import annotations

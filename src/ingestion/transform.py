@@ -2,12 +2,14 @@
 
 Issue time T = 23:20 UTC on day D. The model forecasts all 96 quarter-hours
 of D+1 in one pass. The last value known at T is about 22:45 on D, so the
-last step of D+1 (23:45) is 100 quarter-hours later. Every feature lag must
-therefore be >= MIN_LAG, or it would use a value that does not exist at T.
+last step of D+1 (23:45) is 100 quarter-hours later. A lag that is the same
+for all steps must therefore be >= MIN_LAG. Shorter lags (lag 96) and day-D
+aggregates are allowed only where build_features masks them per step.
+tests/test_transform.py checks every feature column against this rule.
 
 Tables written (full refresh, safe to re-run):
   clean.control_area_balance      ts_utc, imbalance, price
-  features.control_area_features  ts_utc, target, lagged values, calendar
+  features.control_area_features  ts_utc, target, lags, day-D aggregates, calendar
 Feature snapshot written to object storage (the feature store, see repository.py):
   features/control-area-features/date=YYYY-MM-DD/features.parquet
   --no-export skips it, so a restore check never overwrites a stored table.
@@ -29,9 +31,12 @@ ISSUE_TIME_UTC = "23:20"       # forecast issued on day D at this time
 LAST_KNOWN_UTC = "22:45"       # newest quarter-hour published by then
 HORIZON_STEPS = 96             # all of D+1
 MIN_LAG = HORIZON_STEPS + 4    # 22:45 -> 23:45 is 4 steps, so 100
+STEPS_PER_DAY = 96
+_hour, _minute = map(int, LAST_KNOWN_UTC.split(":"))
+STEPS_KNOWN_ON_D = _hour * 4 + _minute // 15 + 1   # 00:00 .. 22:45 = 92 steps
 
 
-LAGS = (192, 672)      # 2 days and 7 days, both >= MIN_LAG
+LAGS = (192, 672)      # 2 days and 7 days, both >= MIN_LAG, valid for every step
 
 # Column names differ between the yearly files, pick the first one present.
 TS_COLUMNS = ["Date Time [UTC]", "Date Time"]
@@ -106,14 +111,40 @@ def build_clean(raw_rows: list[tuple]) -> pd.DataFrame:
 
 
 def build_features(clean: pd.DataFrame) -> pd.DataFrame:
-    """Only lagged values (>= MIN_LAG) and calendar features. No unshifted inputs."""
+    """Features for every quarter-hour t, as known at the issue time of t's day.
+
+    t lies on day D+1 (UTC); the forecast for it is issued on D at 23:20 and
+    sees values up to 22:45 on D. `clean` must be a complete 15-min grid
+    (build_clean), so shift(n) means exactly n quarter-hours earlier.
+    """
     if min(LAGS) < MIN_LAG:
         raise ValueError(f"LAGS must all be >= MIN_LAG ({MIN_LAG})")
+    imbalance = clean["imbalance"]
+    step = clean.index.hour * 4 + clean.index.minute // 15  # 0..95 within the UTC day
+    known_on_d = step < STEPS_KNOWN_ON_D
+
     out = pd.DataFrame(index=clean.index)
-    out["target"] = clean["imbalance"]
+    out["target"] = imbalance
     for lag in LAGS:
-        out[f"imbalance_lag{lag}"] = clean["imbalance"].shift(lag)
+        out[f"imbalance_lag{lag}"] = imbalance.shift(lag)
         out[f"price_lag{lag}"] = clean["price"].shift(lag)
+
+    # Per-horizon lag (E2): the same quarter-hour on D exists at issue time only
+    # up to 22:45, so steps 23:00 to 23:45 of D+1 get NaN instead of a leak.
+    out["imbalance_lag96"] = imbalance.shift(STEPS_PER_DAY).where(known_on_d)
+    # Same quarter-hour on D-1 .. D-7: lag 192 .. 768, known for every step.
+    out["imbalance_same_qh_mean7"] = pd.concat(
+        [imbalance.shift(STEPS_PER_DAY * k) for k in range(2, 9)], axis=1
+    ).mean(axis=1)
+    # Level of day D up to 22:45, the freshest information at issue time.
+    # "last" is the newest non-missing value, normally the one at 22:45.
+    known = imbalance[known_on_d]
+    by_day = known.groupby(known.index.normalize()).agg(["mean", "max", "last"])
+    issue_day = clean.index.normalize() - pd.Timedelta(days=1)
+    for stat in by_day.columns:
+        out[f"issue_day_{stat}"] = by_day[stat].reindex(issue_day).to_numpy()
+
+    out["step_of_horizon"] = step  # UTC position in D+1; lag96 is NaN from step 92
     local = clean.index.tz_convert(LOCAL_TZ)
     out["quarter_of_day"] = local.hour * 4 + local.minute // 15
     out["day_of_week"] = local.dayofweek

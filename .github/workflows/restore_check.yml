@@ -13,6 +13,10 @@ permissions:
   contents: read
   id-token: write                      # OIDC token for Workload Identity Federation
 
+concurrency:
+  group: swgr-pipeline                   # same group as daily_ingest_batch.yml
+  cancel-in-progress: false
+
 env:
   STORAGE_BACKEND: gcs
   GCS_BUCKET: ${{ vars.GCS_BUCKET }}

@@ -88,15 +88,63 @@ def test_lag_constants_respect_issue_time():
     assert all(lag >= MIN_LAG for lag in LAGS)
 
 
+# Issue-time guard (editorial MS2 A2). The spec is fixed here on purpose and not
+# imported from transform.py: a later LAST_KNOWN_UTC there must fail this test.
+DAY_D = pd.Timestamp("2026-01-15", tz="UTC")
+LAST_KNOWN = DAY_D + pd.Timedelta(hours=22, minutes=45)
+TARGETS = pd.date_range(DAY_D + pd.Timedelta(days=1), periods=96, freq="15min")
+# Calendar columns derive from the target timestamp itself, not from a measured value.
+CALENDAR_COLUMNS = {"quarter_of_day", "day_of_week", "month"}
+
+
+def timestamp_clean() -> pd.DataFrame:
+    """20 days of clean data where imbalance and price both hold the epoch
+    seconds of their own quarter-hour, so every feature value tells which
+    timestamp it was computed from."""
+    grid = pd.date_range("2026-01-01", periods=96 * 20, freq="15min", tz="UTC")
+    rows = [("2026", LOADED, {
+                "Date Time [UTC]": t.strftime("%d.%m.%Y %H:%M"),
+                "Total System Imbalance": str(int(t.timestamp())),
+                "AE-Preis": str(int(t.timestamp())),
+            })
+            for t in grid]
+    return build_clean(rows)
+
+
+def measured_columns(features: pd.DataFrame) -> list[str]:
+    """Every feature column built from measured values: all but target and calendar."""
+    assert CALENDAR_COLUMNS <= set(features.columns), "calendar column renamed: update CALENDAR_COLUMNS"
+    return [c for c in features.columns if c != "target" and c not in CALENDAR_COLUMNS]
+
+
 def test_features_use_only_values_known_at_issue_time():
-    """For all 96 steps of D+1, the source value of each lag was published before
-    the issue time (23:20 UTC on D, last known value 22:45)."""
-    # Issue time T = 23:20 UTC on day D, last known value 22:45 on D.
-    clean = build_clean(utc_rows("2026", pd.date_range("2026-01-01", periods=96 * 20, freq="15min", tz="UTC"), 1))
-    day_d = pd.Timestamp("2026-01-15", tz="UTC")
-    last_known = day_d + pd.Timedelta(hours=22, minutes=45)
-    targets = pd.date_range(day_d + pd.Timedelta(days=1), periods=96, freq="15min")
-    
-    for lag in LAGS:
-        source_times = targets - pd.Timedelta(minutes=15 * lag)
-        assert (source_times <= last_known).all(), f"lag {lag} reaches past issue time"
+    """For all 96 steps of D+1, every measured feature comes from a source value
+    at or before 22:45 UTC on D (the last value published before the 23:20 issue
+    time). NaN counts as not used, so a lag masked for late steps passes."""
+    features = build_features(timestamp_clean()).loc[TARGETS]
+    assert len(features) == 96
+    last_known = LAST_KNOWN.timestamp()
+
+    for col in measured_columns(features):
+        values = features[col]
+        assert values.notna().any(), f"{col} is NaN for all of D+1: test would pass without throwing an error"
+        late = values[values > last_known]
+        assert late.empty, (
+            f"{col} uses values after 22:45 on D, first at step "
+            f"{late.index[0]:%H:%M} on D+1 (source {pd.Timestamp(late.iloc[0], unit='s'):%d.%m %H:%M})"
+        )
+
+
+def test_features_unchanged_when_values_after_issue_time_change():
+    """Overwrite every value after 22:45 on D: no measured feature of D+1 may
+    change. Catches leaks the timestamp check can miss, such as a mean whose
+    window mixes old and future values."""
+    clean = timestamp_clean()
+    tampered = clean.copy()
+    tampered.loc[tampered.index > LAST_KNOWN, ["imbalance", "price"]] = -0.0001
+
+    original = build_features(clean).loc[TARGETS]
+    columns = measured_columns(original)
+    pd.testing.assert_frame_equal(
+        original[columns], build_features(tampered).loc[TARGETS, columns]
+    )

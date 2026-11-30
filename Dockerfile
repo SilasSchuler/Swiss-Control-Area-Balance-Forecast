@@ -29,6 +29,9 @@ RUN uv sync --locked --no-dev --no-install-project
 # Same venv plus the dev group. CI builds this target to prove the runtime
 # dependencies and the code work together inside the container.
 FROM build AS test
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libgomp1 \
+ && rm -rf /var/lib/apt/lists/*
 RUN uv sync --locked --no-install-project
 COPY src ./src
 COPY tests ./tests
@@ -39,8 +42,9 @@ RUN python -m pytest tests -q
 # Last stage on purpose: a plain `docker build .` produces this image. BuildKit
 # skips the test stage then, because runtime copies nothing from it.
 FROM ${PYTHON_IMAGE} AS runtime
+# libgomp1: LightGBM's OpenMP runtime, missing from the slim image.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libpq5 \
+ && apt-get install -y --no-install-recommends libpq5 libgomp1 \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --uid 1000 pipeline
 WORKDIR /app

@@ -8,6 +8,9 @@ Feature snapshots (bucket `features`): the full feature table per run date.
 
 Object storage is the source of truth. Postgres holds working copies that
 `energy_balance rebuild` can recreate from the raw snapshots.
+Issued forecasts (Postgres `forecasts.control_area_imbalance`, ForecastRepository)
+are the exception: a forecast cannot be issued again after the fact, so that
+table is its own record and is never rebuilt.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ RAW_PREFIX = "control-area-balance/"
 QUARANTINE_PREFIX = "quarantine/"
 FEATURES_PREFIX = "control-area-features/"
 FEATURE_TABLE = "features.control_area_features"
+FORECAST_TABLE = "forecasts.control_area_imbalance"
 
 _RAW_KEY = re.compile(r"^control-area-balance/date=(\d{4}-\d{2}-\d{2})/(.+)\.csv$")
 _FEATURE_KEY = re.compile(r"^control-area-features/date=(\d{4}-\d{2}-\d{2})/features\.parquet$")
@@ -138,3 +142,44 @@ def raw_row_count(conn: connection, source_key: str) -> int:
     with conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM raw.control_area_balance WHERE source_key = %s", (source_key,))
         return cur.fetchone()[0]
+
+
+class ForecastRepository:
+    """Issued forecasts, one row per quarter-hour and model (table in db.py DDL)."""
+
+    def __init__(self, conn: connection) -> None:
+        self._conn = conn
+
+    def save(self, issue_time: pd.Timestamp, forecast: pd.Series, model_name: str,
+             model_version: str, run_id: str | None) -> int:
+        """forecast: MW indexed by target quarter-hour (UTC). A rerun for the same
+        issue time and model replaces its rows instead of adding duplicates."""
+        from psycopg2.extras import execute_values
+
+        rows = [(issue_time, ts, float(mw), model_name, model_version, run_id) for ts, mw in forecast.items()]
+        with self._conn.cursor() as cur:
+            execute_values(
+                cur,
+                f"INSERT INTO {FORECAST_TABLE} "
+                "(issue_time, target_ts, forecast_mw, model_name, model_version, run_id) VALUES %s "
+                "ON CONFLICT (issue_time, target_ts, model_name, model_version) DO UPDATE "
+                "SET forecast_mw = EXCLUDED.forecast_mw, run_id = EXCLUDED.run_id, created_at = now()",
+                rows,
+            )
+        self._conn.commit()
+        return len(rows)
+
+    def for_target_day(self, day: date) -> pd.Series:
+        """The newest issued forecast for each quarter-hour of `day` (UTC), in MW."""
+        start = pd.Timestamp(day.isoformat(), tz="UTC")
+        with self._conn.cursor() as cur:
+            cur.execute(
+                f"SELECT DISTINCT ON (target_ts) target_ts, forecast_mw FROM {FORECAST_TABLE} "
+                "WHERE target_ts >= %s AND target_ts < %s ORDER BY target_ts, created_at DESC",
+                (start, start + pd.Timedelta(days=1)),
+            )
+            rows = cur.fetchall()
+        if not rows:
+            return pd.Series(dtype=float, name="forecast_mw")
+        index = pd.to_datetime([r[0] for r in rows], utc=True)
+        return pd.Series([r[1] for r in rows], index=index, name="forecast_mw")

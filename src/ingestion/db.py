@@ -27,6 +27,20 @@ CREATE TABLE IF NOT EXISTS raw.ingestion_log (
     message       TEXT
 );
 
+-- One row per forecast quarter-hour and model (MS1 B1/B2). A new model is a new
+-- model_name / model_version value, not a new table. Written by src.training.nightly
+-- through ForecastRepository.
+CREATE SCHEMA IF NOT EXISTS forecasts;
+CREATE TABLE IF NOT EXISTS forecasts.control_area_imbalance (
+    issue_time    TIMESTAMPTZ      NOT NULL,
+    target_ts     TIMESTAMPTZ      NOT NULL,
+    forecast_mw   DOUBLE PRECISION NOT NULL,
+    model_name    TEXT             NOT NULL,
+    model_version TEXT             NOT NULL,
+    run_id        TEXT,
+    created_at    TIMESTAMPTZ      NOT NULL DEFAULT now(),
+    PRIMARY KEY (issue_time, target_ts, model_name, model_version)
+);
 """
 
 

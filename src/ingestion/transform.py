@@ -7,9 +7,13 @@ for all steps must therefore be >= MIN_LAG. Shorter lags (lag 96) and day-D
 aggregates are allowed only where build_features masks them per step.
 tests/test_transform.py checks every feature column against this rule.
 
+The feature table runs to 23:45 on the day after the newest measured value: the
+nightly forecast for D+1 needs its feature rows before any value of D+1 exists.
+Those rows have no target (NaN); training skips them.
+
 Tables written (full refresh, safe to re-run):
   clean.control_area_balance      ts_utc, imbalance, price
-  features.control_area_features  ts_utc, target, lags, day-D aggregates, calendar
+  features.control_area_features  ts_utc, target, FEATURE_COLUMNS
 Feature snapshot written to object storage (the feature store, see repository.py):
   features/control-area-features/date=YYYY-MM-DD/features.parquet
   --no-export skips it, so a restore check never overwrites a stored table.
@@ -37,6 +41,21 @@ STEPS_KNOWN_ON_D = _hour * 4 + _minute // 15 + 1   # 00:00 .. 22:45 = 92 steps
 
 
 LAGS = (192, 672)      # 2 days and 7 days, both >= MIN_LAG, valid for every step
+
+# Model inputs, in table order. Training (src/training) reads this list instead of
+# "every column but target", so a new column only becomes an input when it is added here.
+FEATURE_COLUMNS = (
+    *(f"{kind}_lag{lag}" for lag in LAGS for kind in ("imbalance", "price")),
+    "imbalance_lag96",
+    "imbalance_same_qh_mean7",
+    "issue_day_mean",
+    "issue_day_max",
+    "issue_day_last",
+    "step_of_horizon",
+    "quarter_of_day",
+    "day_of_week",
+    "month",
+)
 
 # Column names differ between the yearly files, pick the first one present.
 TS_COLUMNS = ["Date Time [UTC]", "Date Time"]
@@ -119,6 +138,9 @@ def build_features(clean: pd.DataFrame) -> pd.DataFrame:
     """
     if min(LAGS) < MIN_LAG:
         raise ValueError(f"LAGS must all be >= MIN_LAG ({MIN_LAG})")
+    # Extend to 23:45 on the day after the newest value, so the forecast day has rows.
+    end = clean.index.max().normalize() + pd.Timedelta(days=2) - pd.Timedelta(FREQ)
+    clean = clean.reindex(pd.date_range(clean.index.min(), end, freq=FREQ, name=clean.index.name))
     imbalance = clean["imbalance"]
     step = clean.index.hour * 4 + clean.index.minute // 15  # 0..95 within the UTC day
     known_on_d = step < STEPS_KNOWN_ON_D
@@ -149,7 +171,7 @@ def build_features(clean: pd.DataFrame) -> pd.DataFrame:
     out["quarter_of_day"] = local.hour * 4 + local.minute // 15
     out["day_of_week"] = local.dayofweek
     out["month"] = local.month
-    return out
+    return out[["target", *FEATURE_COLUMNS]]
 
 
 def replace_table(conn, table: str, df: pd.DataFrame) -> None:

@@ -38,6 +38,7 @@ class Settings:
     storage_backend: str = os.getenv("STORAGE_BACKEND", "minio")  # minio | gcs
     gcs_bucket: str = os.getenv("GCS_BUCKET", "")
     swgr_url_raw: str = os.getenv("SWGR_URL_RAW", "https://www.swissgrid.ch/en/home/customers/topics/energy-data-ch.html")
+    mlflow_tracking_uri: str = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5001")
 
 
 SETTINGS = Settings()

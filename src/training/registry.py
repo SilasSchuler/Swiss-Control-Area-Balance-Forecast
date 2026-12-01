@@ -50,19 +50,25 @@ TEST_SCORES = ("test_mae", "test_zero_mae", "test_skill", "test_rows", "fold_mae
 
 @dataclass(frozen=True)
 class Champion:
+    """The registered version the champion alias points to, with its settings and weekly scores."""
+
     version: str
     settings: ModelSettings
     run_id: str
-    test_scores: dict[str, float]   # its weekly scores on the test month (TEST_SCORES), may be empty
+    test_scores: dict[str, float]   # its weekly scores on the test month (TEST_SCORES), empty without the tag
 
 
 class ModelRegistry:
+    """Read and write model versions, tags and runs on one MLflow tracking server."""
+
     def __init__(self, tracking_uri: str) -> None:
+        """Point MLflow at the tracking server."""
         mlflow.set_tracking_uri(tracking_uri)
         self._client = MlflowClient(tracking_uri)
         self.tracking_uri = tracking_uri
 
     def champion(self) -> Champion | None:
+        """Return the version behind the champion alias, or None before the first weekly run."""
         try:
             version = self._client.get_model_version_by_alias(MODEL_NAME, CHAMPION)
         except MlflowException as exc:
@@ -72,17 +78,7 @@ class ModelRegistry:
             raise
         settings = ModelSettings.from_params(json.loads(version.tags["settings"]))
         return Champion(version=version.version, settings=settings, run_id=version.run_id,
-                        test_scores=self._test_scores(version))
-
-    def _test_scores(self, version) -> dict[str, float]:
-        if "test_scores" in version.tags:
-            return json.loads(version.tags["test_scores"])
-        # Versions registered before the tag existed: read the weekly run, if it still exists.
-        try:
-            metrics = self._client.get_run(version.run_id).data.metrics
-        except MlflowException:
-            return {}
-        return {name: metrics[name] for name in TEST_SCORES if name in metrics}
+                        test_scores=json.loads(version.tags.get("test_scores", "{}")))
 
     def log_weekly(self, *, run_name: str, params: dict, metrics: dict, tables: dict[str, pd.DataFrame],
                    model, example: pd.DataFrame, settings: ModelSettings, promote: bool, reason: str,
@@ -105,6 +101,7 @@ class ModelRegistry:
         return version
 
     def log_nightly(self, *, run_name: str, params: dict, metrics: dict, model, example: pd.DataFrame) -> str:
+        """Log the nightly refit as an unregistered run and return its run id."""
         mlflow.set_experiment(NIGHTLY_EXPERIMENT)
         with mlflow.start_run(run_name=run_name) as run:
             mlflow.log_params(params)
@@ -119,14 +116,18 @@ class NoRegistry:
     tracking_uri = "off"
 
     def champion(self) -> None:
+        """Return no champion."""
         return None
 
     def log_weekly(self, **_) -> str:
+        """Log nothing and return a placeholder version."""
         return "not registered"
 
     def log_nightly(self, **_) -> None:
+        """Log nothing."""
         return None
 
 
 def open_registry(enabled: bool) -> ModelRegistry | NoRegistry:
+    """Return the MLflow registry, or a no-op registry when MLflow is off."""
     return ModelRegistry(SETTINGS.mlflow_tracking_uri) if enabled else NoRegistry()

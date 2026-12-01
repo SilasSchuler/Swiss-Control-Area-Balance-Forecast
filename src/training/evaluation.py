@@ -18,20 +18,32 @@ class NoRowsToScore(ValueError):
 
 @dataclass(frozen=True)
 class Score:
+    """MAE, zero-forecast MAE and row count of one scored window."""
+
     mae: float
     zero_mae: float
     rows: int
 
     @property
     def skill(self) -> float:
+        """Return 1 - MAE / zero-forecast MAE."""
         return 1 - self.mae / self.zero_mae
 
 
 def score(actual: pd.Series, forecast: np.ndarray | pd.Series) -> Score:
+    """Score a forecast against measured values, or raise NoRowsToScore when there are none."""
     if len(actual) == 0:
         raise NoRowsToScore("no measured quarter-hours to score")
     error = np.abs(np.asarray(forecast, dtype=float) - actual.to_numpy(dtype=float))
     return Score(mae=float(error.mean()), zero_mae=float(actual.abs().mean()), rows=len(actual))
+
+
+def score_available(forecast: pd.Series, target: pd.Series) -> Score | None:
+    """Score the forecast on the quarter-hours whose target is measured; None while none are."""
+    measured = target.reindex(forecast.index).dropna()
+    if measured.empty:
+        return None
+    return score(measured, forecast.loc[measured.index])
 
 
 def mae_by(actual: pd.Series, forecasts: dict[str, np.ndarray], keys: pd.Index | np.ndarray) -> pd.DataFrame:

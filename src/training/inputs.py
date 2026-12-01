@@ -20,22 +20,30 @@ class NoFeatureSnapshot(LookupError):
     """The feature store holds no snapshot for the day a run needs."""
 
 
-def load_snapshot(as_of: date, exact: bool) -> tuple[date, pd.DataFrame]:
-    """The feature table stored on `as_of`, or with exact=False the newest one up to it."""
+class OutdatedFeatureSnapshot(LookupError):
+    """The snapshot was written by an older transform and lacks columns the model needs."""
+
+
+def snapshot_on(day: date) -> pd.DataFrame:
+    """The feature table stored on `day`; raises NoFeatureSnapshot if absent."""
     repo = FeatureSnapshotRepository(get_client())
-    stored = [d for d in repo.dates() if d <= as_of]
-    if exact and as_of not in stored:
-        raise NoFeatureSnapshot(f"no feature snapshot for {as_of}; run src.ingestion.transform first")
+    if day not in repo.dates():
+        raise NoFeatureSnapshot(f"no feature snapshot for {day}; run src.ingestion.transform first")
+    features = repo.load(day)
+    require_feature_columns(day, features)
+    return features
+
+
+def newest_snapshot(up_to: date) -> tuple[date, pd.DataFrame]:
+    """The newest stored day on or before `up_to` with its feature table."""
+    repo = FeatureSnapshotRepository(get_client())
+    stored = [d for d in repo.dates() if d <= up_to]
     if not stored:
-        raise NoFeatureSnapshot(f"no feature snapshot up to {as_of}")
-    day = as_of if exact else stored[-1]
+        raise NoFeatureSnapshot(f"no feature snapshot up to {up_to}")
+    day = stored[-1]
     features = repo.load(day)
     require_feature_columns(day, features)
     return day, features
-
-
-class OutdatedFeatureSnapshot(LookupError):
-    """The snapshot was written by an older transform and lacks columns the model needs."""
 
 
 def require_feature_columns(day: date, features: pd.DataFrame) -> None:
@@ -53,6 +61,7 @@ def features_hash(features: pd.DataFrame) -> str:
 
 
 def git_commit() -> str:
+    """The commit of this checkout: GITHUB_SHA in CI, else `git rev-parse HEAD`, else "unknown"."""
     if sha := os.getenv("GITHUB_SHA"):
         return sha
     try:

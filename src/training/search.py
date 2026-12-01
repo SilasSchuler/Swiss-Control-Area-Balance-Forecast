@@ -22,7 +22,8 @@ from __future__ import annotations
 
 import time
 import warnings
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass, replace
 
 import lightgbm as lgb
 import numpy as np
@@ -30,7 +31,7 @@ import pandas as pd
 
 from .evaluation import score
 from .models import DEFAULT_SETTINGS, FEATURES, SEED, ModelSettings, fit
-from .periods import Window, folds, training_rows, window_rows
+from .periods import Window, scoring_rows, training_rows
 from .weights import recency_weight
 
 warnings.filterwarnings("ignore", message="IProgress not found")   # tqdm, imported by optuna
@@ -55,33 +56,41 @@ SPACE: dict[str, tuple[float, float, bool, bool]] = {
 }
 # DEFAULT_SETTINGS inside the search space: L2 0.001 is as good as none, a half-life
 # of 3,650 days as good as no weighting.
-DEFAULT_TRIAL = {
-    "learning_rate": DEFAULT_SETTINGS.learning_rate, "num_leaves": DEFAULT_SETTINGS.num_leaves,
-    "min_child_samples": DEFAULT_SETTINGS.min_child_samples, "subsample": DEFAULT_SETTINGS.subsample,
-    "colsample_bytree": DEFAULT_SETTINGS.colsample_bytree, "reg_lambda": 1e-3, "half_life_days": 3650.0,
-}
+_default_values = asdict(replace(DEFAULT_SETTINGS, reg_lambda=1e-3, half_life_days=3650.0))
+DEFAULT_TRIAL = {name: _default_values[name] for name in SPACE}
 
 
 @dataclass(frozen=True, eq=False)
 class Fold:
+    """One validation window with the rows to train on and the rows to score."""
+
     window: Window
     train: pd.DataFrame
-    val: pd.DataFrame
+    validation: pd.DataFrame
 
 
 @dataclass(frozen=True, eq=False)
 class SearchResult:
+    """The settings the search chose, how it chose them and its evidence."""
+
     settings: ModelSettings       # the settings to use: tuned, or the default if tuning did not beat it
     kept: str                     # "tuned" or "default"
     cv_mae: float                 # mean fold MAE of `settings` over CHECK_SEEDS, at its tree count
     default_cv_mae: float
     seed_spread: float            # largest standard deviation over seeds among the checked settings
-    trials: int
-    complete: int
-    pruned: int
     seconds: float
     seed_check: pd.DataFrame
     trials_table: pd.DataFrame
+
+    @property
+    def trials(self) -> int:
+        """Number of trials run over both stages."""
+        return len(self.trials_table)
+
+    @property
+    def pruned(self) -> int:
+        """Number of trials stopped early by the pruner."""
+        return int((self.trials_table["state"] == "pruned").sum())
 
 
 def mean_curve_min(curves: list[list[float]]) -> tuple[float, int]:
@@ -93,26 +102,21 @@ def mean_curve_min(curves: list[list[float]]) -> tuple[float, int]:
     return float(mean[best]), best + 1
 
 
-def prepare_folds(features: pd.DataFrame, holdout: Window) -> list[Fold]:
-    return [Fold(w, training_rows(features, w.cutoff), window_rows(features, w)) for w in folds(holdout)]
+def prepare_folds(features: pd.DataFrame, validation: Sequence[Window]) -> list[Fold]:
+    """Training and scoring rows for each validation window."""
+    return [Fold(w, training_rows(features, w.cutoff), scoring_rows(features, w)) for w in validation]
 
 
-def _split(params: dict) -> tuple[dict, float | None]:
-    params = dict(params)
-    half_life = params.pop("half_life_days", None)
-    return params, half_life
-
-
-def cv_score(params: dict, fold_data: list[Fold], trial: optuna.Trial | None = None, seed: int = SEED) -> tuple[float, int]:
-    lgbm, half_life = _split(params)
+def cv_score(settings: ModelSettings, fold_data: list[Fold], trial: optuna.Trial | None = None,
+             seed: int = SEED) -> tuple[float, int]:
+    """Mean validation MAE at the best common tree count, and that count; reports each fold to `trial`."""
     curves = []
     for k, fold in enumerate(fold_data):
-        model = lgb.LGBMRegressor(n_estimators=MAX_TREES, objective="l1", subsample_freq=1, verbose=-1,
-                                  random_state=seed, **lgbm)
+        model = lgb.LGBMRegressor(**settings.lgbm_params(seed))
         model.fit(
             fold.train[FEATURES], fold.train["target"],
-            sample_weight=recency_weight(fold.train.index, fold.window.cutoff, half_life),
-            eval_X=(fold.val[FEATURES],), eval_y=(fold.val["target"],), eval_names=["validation"],
+            sample_weight=recency_weight(fold.train.index, fold.window.cutoff, settings.half_life_days),
+            eval_X=(fold.validation[FEATURES],), eval_y=(fold.validation["target"],), eval_names=["validation"],
             callbacks=[lgb.early_stopping(PATIENCE, verbose=False)],
         )
         curves.append(model.evals_result_["validation"]["l1"])
@@ -124,6 +128,7 @@ def cv_score(params: dict, fold_data: list[Fold], trial: optuna.Trial | None = N
 
 
 def _suggest(trial: optuna.Trial, space: dict) -> dict:
+    """One value per setting in `space`, proposed by the sampler."""
     return {
         name: (trial.suggest_int if is_int else trial.suggest_float)(name, low, high, log=log)
         for name, (low, high, log, is_int) in space.items()
@@ -131,14 +136,17 @@ def _suggest(trial: optuna.Trial, space: dict) -> dict:
 
 
 def _objective(fold_data: list[Fold], space: dict):
+    """The Optuna objective: cross-validated MAE of the suggested settings."""
     def objective(trial: optuna.Trial) -> float:
-        mae, trees = cv_score(_suggest(trial, space), fold_data, trial)
+        settings = ModelSettings(**_suggest(trial, space), n_estimators=MAX_TREES)
+        mae, trees = cv_score(settings, fold_data, trial)
         trial.set_user_attr("trees", trees)
         return mae
     return objective
 
 
 def _run_stage(space: dict, budget_s: float, fold_data: list[Fold], start_with: dict, seed: int) -> optuna.Study:
+    """Run one Optuna study for `budget_s` seconds, first trial at `start_with`."""
     study = optuna.create_study(
         direction="minimize",
         sampler=optuna.samplers.TPESampler(seed=seed),
@@ -150,6 +158,7 @@ def _run_stage(space: dict, budget_s: float, fold_data: list[Fold], start_with: 
 
 
 def _complete(study: optuna.Study) -> list[optuna.trial.FrozenTrial]:
+    """The trials of `study` that ran every fold."""
     return [t for t in study.trials if t.state == optuna.trial.TrialState.COMPLETE]
 
 
@@ -169,18 +178,21 @@ def narrowed(trials: list[optuna.trial.FrozenTrial], space: dict, top: int = TOP
 
 
 def _settings(params: dict, trees: int) -> ModelSettings:
+    """Settings from tuned parameters and a tree count."""
     return ModelSettings(**params, n_estimators=trees)
 
 
-def _fold_mae(settings: ModelSettings, fold_data: list[Fold], seed: int) -> float:
+def _mean_validation_mae(settings: ModelSettings, fold_data: list[Fold], seed: int) -> float:
+    """Mean over the folds of the validation MAE after a full fit with `seed`."""
     maes = []
     for fold in fold_data:
         model = fit(settings, fold.train, fold.window.cutoff, seed)
-        maes.append(score(fold.val["target"], model.predict(fold.val[FEATURES])).mae)
+        maes.append(score(fold.validation["target"], model.predict(fold.validation[FEATURES])).mae)
     return float(np.mean(maes))
 
 
 def _trials_table(stages: list[optuna.Study]) -> pd.DataFrame:
+    """One row per trial of every stage."""
     rows = []
     for stage, study in enumerate(stages, start=1):
         for t in study.trials:
@@ -189,50 +201,62 @@ def _trials_table(stages: list[optuna.Study]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def search(features: pd.DataFrame, holdout: Window, budget_s: float, seed: int = SEED) -> SearchResult:
-    t0 = time.perf_counter()
-    fold_data = prepare_folds(features, holdout)
-    stage1 = _run_stage(SPACE, budget_s * STAGE1_SHARE, fold_data, DEFAULT_TRIAL, seed)
-    stage2 = _run_stage(narrowed(_complete(stage1), SPACE), budget_s * (1 - STAGE1_SHARE), fold_data,
-                        stage1.best_params, seed)
-    stages = [stage1, stage2]
-
-    default_trial = stage1.trials[0]   # the enqueued default; never pruned (pruning starts at trial 6)
-    candidates: dict[str, ModelSettings] = {"default": _settings(DEFAULT_TRIAL, default_trial.user_attrs["trees"])}
-    seen = {tuple(round(v, 6) for v in DEFAULT_TRIAL.values())}
+def _candidates(stages: list[optuna.Study], default_trees: int) -> dict[str, ModelSettings]:
+    """The default plus up to three distinct best complete tuned trials."""
+    candidates = {"default": _settings(DEFAULT_TRIAL, default_trees)}
+    seen = {tuple(sorted(DEFAULT_TRIAL.items()))}
     for t in sorted((t for s in stages for t in _complete(s)), key=lambda t: t.value):
-        key = tuple(round(v, 6) for v in t.params.values())
+        key = tuple(sorted(t.params.items()))
         if key in seen:
             continue
         seen.add(key)
         candidates[f"tuned #{len(candidates)}"] = _settings(t.params, t.user_attrs["trees"])
         if len(candidates) == 4:
             break
+    return candidates
 
-    seed_rows = []
+
+def _seed_check(candidates: dict[str, ModelSettings], fold_data: list[Fold]) -> pd.DataFrame:
+    """Mean and spread of the fold MAE of each candidate over CHECK_SEEDS."""
+    rows = []
     for name, settings in candidates.items():
-        per_seed = [_fold_mae(settings, fold_data, s) for s in CHECK_SEEDS]
-        seed_rows.append({"setting": name, "trees": settings.n_estimators, "mean": float(np.mean(per_seed)),
-                          "spread": float(np.std(per_seed, ddof=1)), **{f"seed {s}": v for s, v in zip(CHECK_SEEDS, per_seed)}})
-    seed_check = pd.DataFrame(seed_rows).set_index("setting")
+        per_seed = [_mean_validation_mae(settings, fold_data, s) for s in CHECK_SEEDS]
+        rows.append({"setting": name, "trees": settings.n_estimators, "mean": float(np.mean(per_seed)),
+                     "spread": float(np.std(per_seed, ddof=1)), **{f"seed {s}": v for s, v in zip(CHECK_SEEDS, per_seed)}})
+    return pd.DataFrame(rows).set_index("setting")
 
+
+def choose_kept(seed_check: pd.DataFrame) -> str:
+    """The best tuned label if it beats the default by more than the largest seed spread, else "default"."""
     tuned = seed_check.drop("default")
-    best_tuned = tuned["mean"].idxmin() if len(tuned) else None
-    spread = float(seed_check["spread"].max())
-    gap = seed_check.loc["default", "mean"] - seed_check.loc[best_tuned, "mean"] if best_tuned else 0.0
-    kept = best_tuned if best_tuned and gap > spread else "default"
+    if tuned.empty:
+        return "default"
+    best = tuned["mean"].idxmin()
+    gap = seed_check.loc["default", "mean"] - seed_check.loc[best, "mean"]
+    return best if gap > seed_check["spread"].max() else "default"
 
-    trials = _trials_table(stages)
+
+def search(features: pd.DataFrame, validation: Sequence[Window], budget_s: float, seed: int = SEED) -> SearchResult:
+    """Two-stage Bayesian search on the validation windows, then a seed check of the best settings."""
+    t0 = time.perf_counter()
+    fold_data = prepare_folds(features, validation)
+    stage1 = _run_stage(SPACE, budget_s * STAGE1_SHARE, fold_data, DEFAULT_TRIAL, seed)
+    stage2 = _run_stage(narrowed(_complete(stage1), SPACE), budget_s * (1 - STAGE1_SHARE), fold_data,
+                        stage1.best_params, seed)
+    stages = [stage1, stage2]
+
+    default_trial = stage1.trials[0]   # the enqueued default; never pruned (pruning starts at trial 6)
+    candidates = _candidates(stages, default_trial.user_attrs["trees"])
+    seed_check = _seed_check(candidates, fold_data)
+    kept = choose_kept(seed_check)
+
     return SearchResult(
         settings=candidates[kept],
         kept="default" if kept == "default" else "tuned",
         cv_mae=float(seed_check.loc[kept, "mean"]),
         default_cv_mae=float(seed_check.loc["default", "mean"]),
-        seed_spread=spread,
-        trials=len(trials),
-        complete=int((trials["state"] == "complete").sum()),
-        pruned=int((trials["state"] == "pruned").sum()),
+        seed_spread=float(seed_check["spread"].max()),
         seconds=time.perf_counter() - t0,
         seed_check=seed_check,
-        trials_table=trials,
+        trials_table=_trials_table(stages),
     )

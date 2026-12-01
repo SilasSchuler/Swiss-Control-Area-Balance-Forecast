@@ -22,15 +22,20 @@ class ScoresNotComparable(ValueError):
 
 @dataclass(frozen=True)
 class PromotionDecision:
+    """Whether a candidate becomes champion, and why."""
+
     promote: bool
     reason: str
 
 
 @dataclass(frozen=True)
 class PromotionPolicy:
+    """The champion rule: lower MAE and a minimum skill on the same rows."""
+
     skill_min: float = SKILL_MIN
 
     def decide(self, candidate: Score, champion: Score | None) -> PromotionDecision:
+        """Decide whether the candidate replaces the champion."""
         if champion is None:
             return PromotionDecision(True, "first run: no champion yet")
         if candidate.rows != champion.rows or abs(candidate.zero_mae - champion.zero_mae) > 1e-9:

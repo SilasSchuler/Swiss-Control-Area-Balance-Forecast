@@ -32,6 +32,8 @@ class NoTrainingRows(ValueError):
 
 @dataclass(frozen=True)
 class ModelSettings:
+    """Everything that defines a model besides its data."""
+
     learning_rate: float
     num_leaves: int
     min_child_samples: int
@@ -42,6 +44,7 @@ class ModelSettings:
     half_life_days: float | None = None   # None: no recency weights
 
     def lgbm_params(self, seed: int = SEED) -> dict:
+        """Return the LightGBM constructor arguments for these settings."""
         params = asdict(self)
         params.pop("half_life_days")
         return {**FIXED, **params, "random_state": seed}
@@ -52,6 +55,7 @@ class ModelSettings:
 
     @classmethod
     def from_params(cls, params: Mapping[str, object]) -> ModelSettings:
+        """Rebuild settings from their string form."""
         values = {}
         for name in cls.__dataclass_fields__:
             raw = params[name]

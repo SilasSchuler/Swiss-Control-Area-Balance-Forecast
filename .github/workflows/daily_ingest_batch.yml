@@ -1,7 +1,8 @@
 name: daily_ingest_batch
 
-# Called by Cron-Job.org consistently at 23.07. Writes to production GCS and
-# Cloud SQL, so pull requests run restore_check.yml (read-only) instead.
+# Called by Cron-Job.org consistently at 23.07: ingest, transform, then the forecast
+# for tomorrow (step 7). Writes to production GCS, Cloud SQL and MLflow, so pull
+# requests run restore_check.yml (read-only) instead.
 on:
   workflow_dispatch:                   # manual "Run workflow" button
 
@@ -22,11 +23,13 @@ env:
   POSTGRES_DB: swgr
   POSTGRES_USER: sharedUser
   POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+  # Cloud Run URL of MLflow. Unset: the forecast uses the default settings and logs nothing (--no-mlflow).
+  MLFLOW_TRACKING_URI: ${{ vars.MLFLOW_TRACKING_URI }}
 
 jobs:
   batch:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20                # ingest and transform about 5 minutes, refit 1 to 2
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -58,3 +61,24 @@ jobs:
           PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tA -c \
             "SELECT max(ts_utc) > now() - interval '3 hours' FROM features.control_area_features WHERE target IS NOT NULL" \
             | grep -qx t
+
+      # 7 · forecast for tomorrow: refit the champion's settings on today's snapshot, store the
+      #     96 quarter-hours of D+1 in Cloud SQL and log the run in MLflow. Without a champion it
+      #     stops with NoChampionError: run train.yml once first. Ingest and transform are stored by then.
+      - id: mlflow_token
+        if: vars.MLFLOW_TRACKING_URI != ''
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SA_EMAIL }}
+          token_format: id_token
+          id_token_audience: ${{ vars.MLFLOW_TRACKING_URI }}
+          id_token_include_email: true
+          create_credentials_file: false     # keep step 2's credentials for GCS
+          export_environment_variables: false
+
+      - env:
+          MLFLOW_TRACKING_TOKEN: ${{ steps.mlflow_token.outputs.id_token }}   # sent as "Authorization: Bearer"
+        run: >
+          uv run python -m src.training.nightly
+          ${{ vars.MLFLOW_TRACKING_URI == '' && '--no-mlflow' || '' }}

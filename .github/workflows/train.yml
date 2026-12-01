@@ -6,7 +6,8 @@ name: weekly_training
 # The nightly job (daily_ingest_batch.yml) refits the champion's settings every evening.
 on:
   schedule:
-    - cron: "0 12 * * 0"               # Sunday 12:00 UTC, far from the 23:07 nightly run
+    - cron: "0 10 * * 0"               # Sunday 12:00 UTC, far from the 23:07 nightly run,
+                                       # even if it only happens hours later. If the timing does not work, a cronjob can call it.
   workflow_dispatch:
     inputs:
       budget_minutes:

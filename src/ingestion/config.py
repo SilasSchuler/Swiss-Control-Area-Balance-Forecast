@@ -2,7 +2,8 @@
 
 Works in both run modes:
 - host (`uv run ...`): loads .env from the repo root, services reached via
-  the localhost port mappings (127.0.0.1:5432 / 127.0.0.1:9000).
+  the localhost port mappings (127.0.0.1:5432 / 127.0.0.1:9000); with
+  ENV_FILE=.env.cloud the cloud services instead (README, "Run against the cloud").
 - container (`docker compose --profile pipeline run --rm pipeline ...`):
   compose injects the env vars; services reached via the docker network names.
 """
@@ -19,7 +20,14 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = REPO_ROOT / "data"
 SWGR_DATA_DIR = DATA_DIR / "SWGR"
 
-load_dotenv(REPO_ROOT / ".env")
+# ENV_FILE picks the settings file: .env (local Docker services, the default) or .env.cloud
+# (GCS, Cloud SQL, MLflow on Cloud Run; see .env.cloud.example). A named file that is missing
+# stops the run, so a cloud run never falls back to the local defaults. Variables already set in
+# the shell win over the file.
+ENV_FILE = REPO_ROOT / os.getenv("ENV_FILE", ".env")
+if "ENV_FILE" in os.environ and not ENV_FILE.is_file():
+    raise FileNotFoundError(f"ENV_FILE={os.environ['ENV_FILE']} does not exist in {REPO_ROOT}")
+load_dotenv(ENV_FILE)
 
 RAW_BUCKET = "raw"
 FEATURES_BUCKET = "features"

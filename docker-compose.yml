@@ -103,11 +103,14 @@ services:
       - development
 
   pipeline:
-    build: .
+    build:
+      context: .
+      target: runtime
+    image: swissgrid-pipeline:local
     env_file: .env
     environment:  # overrides localhost values from .env
       POSTGRES_HOST: postgres
-      S3_ENDPOINT_URL: http://objectstorage:9000
+      MINIO_ENDPOINT: http://objectstorage:9000
     profiles: ["pipeline"]
     depends_on:
       postgres:

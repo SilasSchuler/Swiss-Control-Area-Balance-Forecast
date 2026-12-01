@@ -1,0 +1,14 @@
+# Secrets and local state never enter the image; compose passes .env at run time.
+.env
+.git
+.venv
+.idea
+.claude
+.pytest_cache
+**/__pycache__
+data
+docs
+notebooks
+attachments
+ui
+containers

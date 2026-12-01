@@ -1,0 +1,55 @@
+name: docker_build
+
+# Proof for MS2 editorial E1: both images build from the pinned files, the unit tests pass inside the pipeline image, and every entry point starts.
+# No cloud access, so it stays out of the swgr-pipeline concurrency group and never delays the nightly run.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      # 1 · unit tests inside the image (the build fails if a test fails)
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: test
+          cache-from: type=gha,scope=pipeline
+          cache-to: type=gha,scope=pipeline,mode=max
+
+      # 2 · runtime image, loaded into the local daemon for step 3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runtime
+          tags: swissgrid-pipeline:ci
+          load: true
+          cache-from: type=gha,scope=pipeline
+
+      # 3 · smoke test: every entry point imports its dependencies and parses arguments
+      #     the image runs as a non-root user
+      - run: |
+          for module in ingestion.energy_balance ingestion.transform ingestion.restore_check \
+                        training.weekly training.nightly; do
+            docker run --rm swissgrid-pipeline:ci "src.$module" --help > /dev/null
+          done
+          test "$(docker run --rm --entrypoint id swissgrid-pipeline:ci -u)" != 0
+
+      # 4 · MLflow server image (local compose now, Cloud Run later)
+      - uses: docker/build-push-action@v6
+        with:
+          context: containers/mlflow
+          tags: swissgrid-mlflow:ci
+          load: true
+          cache-from: type=gha,scope=mlflow
+          cache-to: type=gha,scope=mlflow,mode=max
+      - run: docker run --rm swissgrid-mlflow:ci mlflow --version

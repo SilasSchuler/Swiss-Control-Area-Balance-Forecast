@@ -1,10 +1,9 @@
 name: daily_ingest_batch
 
-# Called by Cron-Job.org consistently at 23.07
+# Called by Cron-Job.org consistently at 23.07. Writes to production GCS and
+# Cloud SQL, so pull requests run restore_check.yml (read-only) instead.
 on:
   workflow_dispatch:                   # manual "Run workflow" button
-  pull_request:
-    branches: [main]
 
 concurrency:
   group: swgr-pipeline                 # a PR run and the nightly run never write at the same time
@@ -48,12 +47,14 @@ jobs:
           ./cloud-sql-proxy --port 5432 "${{ vars.CLOUDSQL_INSTANCE }}" &
           timeout 60 bash -c 'until pg_isready -h 127.0.0.1 -p 5432; do sleep 2; done'
 
-      # 4 + 5 · ingest (raw CSV to GCS, rows to Cloud SQL) and transform
+      # 4 + 5 · ingest (raw CSV to GCS, rows to Cloud SQL), transform (tables to
+      # Cloud SQL, dated feature Parquet to GCS)
       - run: uv run python -m src.ingestion.energy_balance all
       - run: uv run python -m src.ingestion.transform
 
-      # 6 · smoke test: features reach the last 3 hours
+      # 6 · smoke test: measured values reach the last 3 hours. The table also holds
+      #     the rows of tomorrow without a target, so only rows with a target count.
       - run: |
           PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tA -c \
-            "SELECT max(ts_utc) > now() - interval '3 hours' FROM features.control_area_features" \
+            "SELECT max(ts_utc) > now() - interval '3 hours' FROM features.control_area_features WHERE target IS NOT NULL" \
             | grep -qx t

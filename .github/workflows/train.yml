@@ -1,0 +1,49 @@
+name: weekly_training
+
+# Auto-retrain trigger (MS3): searches the model settings, tests them on the last
+# month before the newest feature snapshot, registers the model and applies the
+# champion rule (src/training/weekly.py). Reads the feature store on GCS only.
+# The nightly job (daily_ingest_batch.yml) refits the champion's settings every evening.
+on:
+  schedule:
+    - cron: "0 12 * * 0"               # Sunday 12:00 UTC, far from the 23:07 nightly run
+  workflow_dispatch:
+    inputs:
+      budget_minutes:
+        description: "Time budget of the search in minutes"
+        default: "20"
+
+concurrency:
+  group: swgr-pipeline                 # never at the same time as the nightly run
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write                      # OIDC token for Workload Identity Federation
+
+env:
+  STORAGE_BACKEND: gcs
+  GCS_BUCKET: ${{ vars.GCS_BUCKET }}
+  # Until MLflow runs on Cloud Run the variable is unset and the run logs nothing
+  # (--no-mlflow): the search and the test still run and print their result.
+  MLFLOW_TRACKING_URI: ${{ vars.MLFLOW_TRACKING_URI }}
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45                # 20-minute search, seed check and fits, on a slower runner
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+
+      - run: uv sync --locked && uv run python -m pytest tests -q
+
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SA_EMAIL }}
+
+      - run: >
+          uv run python -m src.training.weekly
+          --budget-minutes "${{ inputs.budget_minutes || '20' }}"
+          ${{ vars.MLFLOW_TRACKING_URI == '' && '--no-mlflow' || '' }}

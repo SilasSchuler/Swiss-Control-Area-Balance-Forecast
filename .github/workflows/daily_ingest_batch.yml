@@ -52,8 +52,9 @@ jobs:
       - run: uv run python -m src.ingestion.energy_balance all
       - run: uv run python -m src.ingestion.transform
 
-      # 6 · smoke test: features reach the last 3 hours
+      # 6 · smoke test: measured values reach the last 3 hours. The table also holds
+      #     the rows of tomorrow without a target, so only rows with a target count.
       - run: |
           PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tA -c \
-            "SELECT max(ts_utc) > now() - interval '3 hours' FROM features.control_area_features" \
+            "SELECT max(ts_utc) > now() - interval '3 hours' FROM features.control_area_features WHERE target IS NOT NULL" \
             | grep -qx t

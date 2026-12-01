@@ -38,8 +38,9 @@ jobs:
       # 3 · smoke test: every entry point imports its dependencies and parses arguments
       #     the image runs as a non-root user
       - run: |
-          for module in energy_balance transform restore_check; do
-            docker run --rm swissgrid-pipeline:ci "src.ingestion.$module" --help > /dev/null
+          for module in ingestion.energy_balance ingestion.transform ingestion.restore_check \
+                        training.weekly training.nightly; do
+            docker run --rm swissgrid-pipeline:ci "src.$module" --help > /dev/null
           done
           test "$(docker run --rm --entrypoint id swissgrid-pipeline:ci -u)" != 0
 

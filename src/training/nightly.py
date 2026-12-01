@@ -8,8 +8,11 @@ D is the as-of day (UTC). The job:
 3. refits them on every measured value up to 22:45 on D, with recency weights,
 4. forecasts the 96 quarter-hours of D+1 and stores them with issue time 23:20 on D,
    the champion version and this run's id (ForecastRepository),
-5. scores the forecast issued for D-1, now that D-1 is measured, and logs it: the
-   signal for MS4 when the champion falls behind the zero forecast.
+5. logs two scores next to the forecast: the champion's weekly score on its test
+   month (champion_test_*), and the score of the forecast issued for D-1, now that
+   D-1 is measured (yesterday_*; yesterday_rows = 0 while no such forecast exists).
+   The second is the signal for MS4 when the champion falls behind the zero forecast.
+   Choosing the champion stays with the weekly run.
 
 Without MLflow (--no-mlflow) there is no champion: the default settings are used
 and the forecast is stored with model version "default".
@@ -78,7 +81,10 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
         ensure_schema(conn)
         forecasts = ForecastRepository(conn)
         with IngestionRun(conn, "swissgrid_forecast", "nightly", snapshot_date=as_of) as run:
-            metrics = {"forecast_mean_mw": float(forecast.mean()), "forecast_std_mw": float(forecast.std())}
+            metrics = {"forecast_mean_mw": float(forecast.mean()), "forecast_std_mw": float(forecast.std()),
+                       "yesterday_rows": 0}
+            if champion is not None:
+                metrics |= {f"champion_{name}": value for name, value in champion.test_scores.items()}
             yesterday = as_of - timedelta(days=1)
             issued = forecasts.for_target_day(yesterday)
             measured = features["target"].reindex(issued.index).dropna()
@@ -100,6 +106,9 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
 
     print(f"nightly {as_of}: {run.rows_loaded} forecasts for {forecast_day:%d.%m.%Y}, issued {issue_time:%d.%m. %H:%M} UTC, "
           f"{MODEL_NAME} version {version}; mean {forecast.mean():.1f} MW")
+    if "champion_test_skill" in metrics:
+        print(f"champion on its test month: MAE {metrics['champion_test_mae']:.2f} MW, "
+              f"skill {metrics['champion_test_skill']:+.1%}")
     if "yesterday_mae" in metrics:
         print(f"forecast for {yesterday}: MAE {metrics['yesterday_mae']:.2f} MW, zero {metrics['yesterday_zero_mae']:.2f}, "
               f"skill {metrics['yesterday_skill']:+.1%} on {metrics['yesterday_rows']} quarter-hours")

@@ -27,7 +27,7 @@ from .inputs import features_hash, git_commit, load_snapshot
 from .models import FEATURES, fit
 from .periods import folds, holdout_window, window_rows
 from .promotion import PromotionPolicy
-from .registry import MODEL_NAME, open_registry
+from .registry import MODEL_NAME, TEST_SCORES, open_registry
 from .search import search
 
 DEFAULT_BUDGET_MINUTES = 20   # runs once a week, so it can spend more than the nightly job
@@ -100,6 +100,7 @@ def main(argv: list[str] | None = None, today: date | None = None) -> int:
     version = registry.log_weekly(
         run_name=f"weekly {as_of}", params=params, metrics=metrics, tables=tables, model=candidate_model,
         example=test[FEATURES].head(5), settings=result.settings, promote=decision.promote, reason=decision.reason,
+        test_scores={name: float(metrics[name]) for name in TEST_SCORES},
     )
     print(comparison.round(3).to_string())
     print(f"{MODEL_NAME} version {version}: {'promoted to champion' if decision.promote else 'not promoted'} "

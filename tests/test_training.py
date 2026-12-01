@@ -9,6 +9,7 @@ import pandas as pd
 import pytest
 
 from src.ingestion.transform import build_features
+from src.training.inputs import OutdatedFeatureSnapshot, require_feature_columns
 from src.training.evaluation import NoRowsToScore, Score, score
 from src.training.models import DEFAULT_SETTINGS, FEATURES, ModelSettings, fit
 from src.training.periods import (
@@ -178,3 +179,10 @@ def test_fit_never_sees_targets_after_the_cutoff(half_life):
     model = fit(settings, poisoned, cutoff)
     forecast = model.predict(poisoned.loc[poisoned.index > cutoff, FEATURES])
     assert np.abs(forecast).max() < 1_000
+
+
+def test_snapshot_from_an_older_transform_is_refused():
+    current = pd.DataFrame(columns=["target", *FEATURES])
+    require_feature_columns(date(2026, 12, 1), current)
+    with pytest.raises(OutdatedFeatureSnapshot, match="imbalance_lag96"):
+        require_feature_columns(date(2026, 11, 29), current.drop(columns=["imbalance_lag96"]))

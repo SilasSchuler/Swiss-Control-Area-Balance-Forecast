@@ -2,7 +2,8 @@
 
 Registry design:
 - Each weekly run registers one version of MODEL_NAME: the chosen settings and a
-  model fitted up to the test month. Models are stored as LightGBM boosters, in
+  model fitted up to the test month. Its settings and its scores on the test month
+  are version tags, so they survive when the run itself is deleted. Models are stored as LightGBM boosters, in
   LightGBM's own text format, so loading one runs no pickled code. The settings travel as a version tag, so the
   nightly job can refit them without loading the model.
 - The alias CHAMPION points to the version the champion rule last promoted.
@@ -44,11 +45,15 @@ WEEKLY_EXPERIMENT = "swissgrid-weekly-training"
 NIGHTLY_EXPERIMENT = "swissgrid-nightly-refit"
 
 
+TEST_SCORES = ("test_mae", "test_zero_mae", "test_skill", "test_rows", "fold_mae")
+
+
 @dataclass(frozen=True)
 class Champion:
     version: str
     settings: ModelSettings
     run_id: str
+    test_scores: dict[str, float]   # its weekly scores on the test month (TEST_SCORES), may be empty
 
 
 class ModelRegistry:
@@ -66,10 +71,22 @@ class ModelRegistry:
                 return None
             raise
         settings = ModelSettings.from_params(json.loads(version.tags["settings"]))
-        return Champion(version=version.version, settings=settings, run_id=version.run_id)
+        return Champion(version=version.version, settings=settings, run_id=version.run_id,
+                        test_scores=self._test_scores(version))
+
+    def _test_scores(self, version) -> dict[str, float]:
+        if "test_scores" in version.tags:
+            return json.loads(version.tags["test_scores"])
+        # Versions registered before the tag existed: read the weekly run, if it still exists.
+        try:
+            metrics = self._client.get_run(version.run_id).data.metrics
+        except MlflowException:
+            return {}
+        return {name: metrics[name] for name in TEST_SCORES if name in metrics}
 
     def log_weekly(self, *, run_name: str, params: dict, metrics: dict, tables: dict[str, pd.DataFrame],
-                   model, example: pd.DataFrame, settings: ModelSettings, promote: bool, reason: str) -> str:
+                   model, example: pd.DataFrame, settings: ModelSettings, promote: bool, reason: str,
+                   test_scores: dict[str, float]) -> str:
         """Log the weekly run, register its model, and move the champion alias if promoted."""
         mlflow.set_experiment(WEEKLY_EXPERIMENT)
         with mlflow.start_run(run_name=run_name):
@@ -82,6 +99,7 @@ class ModelRegistry:
         version = str(info.registered_model_version)
         self._client.set_model_version_tag(MODEL_NAME, version, "settings", json.dumps(settings.as_params()))
         self._client.set_model_version_tag(MODEL_NAME, version, "promotion", reason)
+        self._client.set_model_version_tag(MODEL_NAME, version, "test_scores", json.dumps(test_scores))
         if promote:
             self._client.set_registered_model_alias(MODEL_NAME, CHAMPION, version)
         return version

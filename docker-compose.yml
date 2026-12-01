@@ -43,6 +43,9 @@ services:
       mlflow server --host 0.0.0.0 --port 5001
       --backend-store-uri postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/mlflow
       --artifacts-destination s3://artifacts
+      --allowed-hosts localhost:5001,127.0.0.1:5001,mlflow:5001
+    # allowed-hosts: the default accepts localhost and IPs only, so the pipeline
+    # container's calls to http://mlflow:5001 were refused with 403.
     ports:
       - 127.0.0.1:5001:5001 # 5000 (mlflow default port) is taken by airplay on macos
     depends_on:
@@ -111,6 +114,7 @@ services:
     environment:  # overrides localhost values from .env
       POSTGRES_HOST: postgres
       MINIO_ENDPOINT: http://objectstorage:9000
+      MLFLOW_TRACKING_URI: http://mlflow:5001
     profiles: ["pipeline"]
     depends_on:
       postgres:

@@ -14,7 +14,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from src.ingestion.transform import LAGS, MIN_LAG, build_clean, build_features
+from src.ingestion.transform import FEATURE_COLUMNS, LAGS, MIN_LAG, build_clean, build_features
 
 LOADED = pd.Timestamp("2026-10-25 12:00", tz="UTC")
 DATA = Path(__file__).parent / "data"
@@ -280,3 +280,18 @@ def test_features_unchanged_when_values_after_issue_time_change():
     pd.testing.assert_frame_equal(
         original[columns], build_features(tampered).loc[TARGETS, columns]
     )
+
+
+def test_feature_rows_reach_the_forecast_day():
+    """Data that ends at 22:45 on D, as at issue time, still gives all 96 rows of
+    D+1: no target, and the same features the complete data gives. The nightly
+    forecast needs these rows before any value of D+1 exists."""
+    full = timestamp_clean()
+    features = build_features(full.loc[:LAST_KNOWN])
+    assert features.index[-1] == TARGETS[-1]
+
+    forecast_day = features.loc[TARGETS]
+    assert len(forecast_day) == 96
+    assert forecast_day["target"].isna().all()
+    columns = list(FEATURE_COLUMNS)
+    pd.testing.assert_frame_equal(forecast_day[columns], build_features(full).loc[TARGETS, columns])

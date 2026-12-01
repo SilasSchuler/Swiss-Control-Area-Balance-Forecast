@@ -24,8 +24,8 @@ permissions:
 env:
   STORAGE_BACKEND: gcs
   GCS_BUCKET: ${{ vars.GCS_BUCKET }}
-  # Until MLflow runs on Cloud Run the variable is unset and the run logs nothing
-  # (--no-mlflow): the search and the test still run and print their result.
+  # Cloud Run URL of the MLflow server (terraform output mlflow_url). Unset: the run
+  # logs nothing (--no-mlflow), but the search and the test still run and print their result.
   MLFLOW_TRACKING_URI: ${{ vars.MLFLOW_TRACKING_URI }}
 
 jobs:
@@ -43,7 +43,23 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_SA_EMAIL }}
 
-      - run: >
+      # Cloud Run only lets callers in with an ID token for its own URL. Valid for one
+      # hour, which covers the job's 45 minutes. The first step's credentials stay in place.
+      - id: mlflow_token
+        if: vars.MLFLOW_TRACKING_URI != ''
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SA_EMAIL }}
+          token_format: id_token
+          id_token_audience: ${{ vars.MLFLOW_TRACKING_URI }}
+          id_token_include_email: true
+          create_credentials_file: false
+          export_environment_variables: false
+
+      - env:
+          MLFLOW_TRACKING_TOKEN: ${{ steps.mlflow_token.outputs.id_token }}   # sent as "Authorization: Bearer"
+        run: >
           uv run python -m src.training.weekly
           --budget-minutes "${{ inputs.budget_minutes || '20' }}"
           ${{ vars.MLFLOW_TRACKING_URI == '' && '--no-mlflow' || '' }}

@@ -1,0 +1,8 @@
+# Provider plugins and local state: state holds generated secrets and lives in GCS.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfplan
+crash.log
+# .terraform.lock.hcl is committed: it pins the provider version.

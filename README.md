@@ -431,7 +431,7 @@ terraform apply
 |---|---|
 | `storage.tf` | Bucket `swgr-515212-swgr` (raw snapshots, feature store, MLflow artifacts) |
 | `sql.tf` | Cloud SQL instance `swgr-pg`, databases `swgr` and `mlflow` |
-| `iam.tf` | Service account `gh-pipeline`, Workload Identity pool and provider for this repository, its roles |
+| `github_actions.tf` | How GitHub Actions sign in: service account `gh-pipeline`, Workload Identity pool and provider for this repository, its roles |
 | `mlflow.tf` | MLflow on Cloud Run (private, 0 to 1 instances), its image registry, service account, database user and secret, invoker permission for `gh-pipeline` |
 
 The state lives in the versioned bucket `swgr-515212-tfstate`, never in git. The MLflow database

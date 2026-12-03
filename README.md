@@ -1,7 +1,8 @@
 # Swiss-Control-Area-Balance-Forecast
 HSLU H26 Machine Learning Operations Project.
 
-The task is to build a complete data ingestion pipeline to train a machine learning model. Everything has to be built to withstand a productive system on the cloud.
+The project builds a data ingestion and training pipeline for a machine learning model. Every
+part has to run as a production system in the cloud.
 
 | | |
 |---|---|
@@ -14,39 +15,38 @@ The task is to build a complete data ingestion pipeline to train a machine learn
 
 ## Use Case
 
-A modern problem of electric grids is no longer the production, which has countless options
-to be sustained, but rather system imbalance. Internal photovoltaic energy production spikes during
-the day and needs to be sustained at night and during winter. On the external side, neighbouring
-countries have their own energy overflow, which needs to be contained within an acceptable range to
-maintain net stability. Energy companies have their internal observations, but normal people do not
-have a way to predict net stability.
+Electric grids have many ways to cover production. System imbalance is the harder problem.
+Swiss photovoltaic production spikes during the day, and the grid has to cover the gap at night
+and in winter. Neighbouring countries push their own surplus across the border, and the imbalance
+has to stay within an acceptable range to keep the grid stable. Energy companies see their own
+measurements; the public has no way to predict grid stability.
 
 
 Prediction: Swiss control area imbalance (Total System Imbalance, MW)
 
 Issue time: every night at T = 23:20 UTC on day D, one forecast for all 96
-quarter-hours of D+1 (non-recursive). Only values published before T are used.
+quarter-hours of D+1 (non-recursive). The forecast uses only values published before T.
 
-Success criterion: MAE = (1/N) * sum(|y_hat_t - y_t|) over 15-min steps. The MAE chooses
-every model. Skill against the zero forecast, 1 - MAE / zero-forecast MAE on the same rows, is
-reported next to it, because it stays comparable across seasons.
-Live MAE is scored against first-published values (the daily snapshot). A second figure against corrected values follows after the six-month revision window.
+Success criterion: MAE = (1/N) * sum(|y_hat_t - y_t|) over 15-min steps. We choose every model
+by MAE. Next to it we report the skill against the zero forecast, 1 - MAE / zero-forecast MAE on
+the same rows, because skill stays comparable across seasons.
+The live MAE compares the forecast with the first published values (the daily snapshot). A second
+figure against corrected values follows after the six-month revision window.
 
 Baselines: persistence with a lag that exists at issue time, t-192 and t-672 (a lag of one day,
-t-96, is not available for the last steps of D+1), and the zero forecast (0 MW for every
-quarter-hour). See "Calculate Baseline". The 103.105 MW from the proposal used an unavailable
-lag and is superseded.
+t-96, does not exist yet for the last steps of D+1), and the zero forecast (0 MW for every
+quarter-hour). See [Calculate Baseline](#calculate-baseline). The proposal's 103.105 MW used a lag
+that does not exist at issue time; the values below replace it.
 
-Target: the MS2 target (MAE below 80.1 MW, 15 percent below persistence) is already met by
-forecasting 0 MW, so it is replaced by the champion rule: a new model must beat the current
-champion's MAE and the zero forecast by at least 1 % skill. The 1 % is observed in MS3 and
-fixed in MS4.
+Target: forecasting 0 MW already meets the MS2 target (MAE below 80.1 MW, 15 percent below
+persistence), so the champion rule replaces it: a new model must beat the current champion's MAE
+and the zero forecast by at least 1 % skill. We observe the 1 % threshold in MS3 and fix it in MS4.
 
 
 ## What is known when
 
 Issue time T = 23:20 UTC on day D. The last value known at T is about 22:45 UTC
-on D, so the last step of D+1 (23:45) is 100 quarter-hours later. A lag used for
+on D, so the last step of D+1 (23:45) lies 100 quarter-hours later. A lag used for
 every step must be at least 100 steps (`MIN_LAG` in `src/ingestion/transform.py`).
 Shorter windows are allowed only where `build_features` sets them to NaN for the
 steps they would leak into.
@@ -65,11 +65,11 @@ Not used: lags t-1 to t-4 and all other short lags.
 
 ## Data
 
-- **Swissgrid Energy Balance Data:** Dataset of control area balance, activated secondary energies and tertiary energies, and international cooperation IGCC. All leading to total system imbalance and the balancing energy price. All values are quarter hourly.
+- **Swissgrid Energy Balance Data:** control area balance, activated secondary and tertiary energy, and the international cooperation IGCC. Together they give the total system imbalance and the balancing energy price. All values are quarter-hourly.
   - **Source:** [Swissgrid Energy Data](https://www.swissgrid.ch/en/home/customers/topics/energy-data-ch.html)
 
 - **Volume:** 69,463 quarter-hours since 01.11.2024 (Zurich time), growing by 96 rows per day.
-- **Access:** the pipeline reads the download links from the Swissgrid energy data page, so a changed file URL does not break it. Terms of use: Non-binding data offer not falling under copyright. Since information is intended for general information purposes only, there is no guarantee as to the correctness or accessibility. 
+- **Access:** the pipeline reads the download links from the Swissgrid energy data page, so a changed file URL does not break it. Terms of use: a non-binding data offer outside copyright, for general information only, with no guarantee of correctness or availability.
 - **Fallback:** ENTSO-E imbalance data (not implemented yet).
 
 ## Architecture
@@ -88,7 +88,10 @@ Not used: lags t-1 to t-4 and all other short lags.
 
 # Setup
 
-## Quick start
+## Quick start (local)
+
+Everything runs on your machine: Postgres, MinIO, MLflow and pgAdmin from Docker Compose,
+settings from `.env`.
 
 ```
 git clone https://github.com/SilasSchuler/Swiss-Control-Area-Balance-Forecast.git
@@ -97,17 +100,44 @@ cp .env.example .env              # fill in the passwords
 uv sync --locked                  # pinned dependencies from uv.lock
 docker compose up -d              # Postgres, MinIO, MLflow, pgAdmin
 
-uv run python -m src.ingestion.energy_balance all
-uv run python -m src.ingestion.transform
+uv run python -m src.ingestion.energy_balance all   # download, raw files to MinIO, rows to Postgres
+uv run python -m src.ingestion.transform            # clean and feature tables, feature Parquet to MinIO
+uv run python -m src.ingestion.baseline             # persistence MAE
 uv run python -m pytest tests -q
 
-uv run python -m src.training.weekly       # search, test and register a model (about 25 minutes)
-uv run python -m src.training.nightly      # refit the champion, forecast tomorrow
+uv run python -m src.training.weekly    # search, test, register in the local MLflow (about 25 minutes)
+uv run python -m src.training.nightly   # refit the champion, store tomorrow's forecast in Postgres
+
+docker compose down                     # when finished
 ```
 
-## UV Environment
+**Check the forecast in pgAdmin** (http://localhost:8085). Query:
+```
+select * from forecasts.control_area_imbalance
+```
 
-UV is generous on both Windows and Mac devices, which makes it more generous for a group project.
+pgAdmin starts without a server entry. Register it once:
+
+| Connection | Address used |
+|---|---|
+| Your browser → pgAdmin | `http://localhost:8085`, login `PGADMIN_DEFAULT_EMAIL` and `PGADMIN_DEFAULT_PASSWORD` from `.env` |
+| pgAdmin container → PostgreSQL container | Host `postgres`, port `5432`, user `sharedUser`, password from `.env` |
+
+### Local servers
+
+| Server | URL |
+|---|---|
+| PostgreSQL | `localhost:5432` from your machine, `postgres:5432` from other containers |
+| pgAdmin | http://localhost:8085 |
+| MinIO object storage | http://localhost:9000 (S3 API) |
+| MLflow | http://localhost:5001, `http://mlflow:5001` from other containers |
+
+The notebooks in [`notebooks/`](notebooks/) read the local feature store through
+`FeatureSnapshotRepository`; open them in VS Code or Jupyter with the project's `.venv` kernel.
+
+## uv environment
+
+uv works the same on Windows and macOS, and `uv.lock` gives the whole group the same versions.
 
 ```
 # On every update. --locked fails instead of changing uv.lock.
@@ -145,17 +175,11 @@ win over the file.
 | `ENV_FILE` | `.env` | settings file to load; a named file that does not exist stops the run |
 | `MLFLOW_TRACKING_TOKEN` | | ID token for MLflow on Cloud Run; set by the workflows, not needed through the local tunnel |
 
-## Docker Containers
+## Pipeline in Docker
 
-Build docker containers
-```
-docker compose up -d
+The pipeline also runs in its own container (root `Dockerfile`, dependencies from `uv.lock`),
+next to the compose services from the quick start.
 
-# When finished
-docker compose down
-```
-
-Run the pipeline in its own container (root `dockerfile`, dependencies from `uv.lock`)
 ```
 docker compose --profile pipeline run --rm pipeline src.ingestion.energy_balance all
 docker compose --profile pipeline run --rm pipeline src.ingestion.transform
@@ -168,55 +192,68 @@ docker compose --profile pipeline build pipeline
 # Unit tests inside the image
 docker build --target test .
 ```
-`.github/workflows/docker_build.yml` builds both images on every pull request to `main`.
 
-## Run locally
+## Cloud setup
 
-Everything on your machine: Postgres, MinIO and MLflow from Docker Compose, settings from `.env`.
+One time per machine, before the first [cloud run](#run-against-the-cloud).
 
-```
-cp .env.example .env               # once: fill in the passwords
-docker compose up -d               # Postgres, MinIO, MLflow (http://localhost:5001), pgAdmin
-```
-
-### Ingestion and transformation
+### 1. Sign in
 
 ```
-uv run python -m src.ingestion.energy_balance all     # download, store raw files in MinIO, rows in Postgres
-uv run python -m src.ingestion.transform              # clean and feature tables, feature Parquet in MinIO
+gcloud auth application-default login     # credentials for Terraform, the GCS client and the Cloud SQL Auth Proxy
+gcloud components install cloud-sql-proxy
 ```
 
-### Training
+### 2. Infrastructure (Terraform)
+
+[`terraform/`](terraform/) describes the GCP resources. We created them by hand first;
+[`imports.tf`](terraform/imports.tf) adopts them without recreating them, and the bucket, the Cloud
+SQL instance and both databases carry `prevent_destroy`.
 
 ```
-uv run python -m src.training.weekly                  # search, test, register in the local MLflow (about 25 minutes)
-uv run python -m src.training.nightly                 # refit the champion, store tomorrow's forecast in Postgres
+cd terraform
+terraform init
+terraform plan                             # must show no change for the imported resources
+terraform apply
 ```
 
-### Baseline, restore check and notebooks
+| File | Resources |
+|---|---|
+| `storage.tf` | Bucket `swgr-515212-swgr` (raw snapshots, feature store, MLflow artifacts) |
+| `sql.tf` | Cloud SQL instance `swgr-pg`, databases `swgr` and `mlflow` |
+| `github_actions.tf` | How GitHub Actions sign in: service account `gh-pipeline`, Workload Identity pool and provider for this repository, its roles |
+| `mlflow.tf` | MLflow on Cloud Run (private, 0 to 1 instances), its image registry, service account, database user and secret, invoker permission for `gh-pipeline` |
+
+The state lives in the versioned bucket `swgr-515212-tfstate`, never in git. The MLflow database
+password is ephemeral: Terraform generates it during apply and passes it only to write-only fields
+(the SQL user and the Secret Manager secret), so the state does not hold it either. Raise
+`mlflow_db_password_version` to rotate it. `.terraform.lock.hcl` pins the provider versions.
+
+First deployment of MLflow (the image must exist before the service):
 
 ```
-uv run python -m src.ingestion.baseline               # persistence MAE from Postgres
-uv run python -m src.ingestion.restore_check          # after a rebuild, see Restore check
+terraform apply -target="google_artifact_registry_repository.containers"
+gcloud auth configure-docker europe-west6-docker.pkg.dev
+docker build -t europe-west6-docker.pkg.dev/swgr-515212/containers/mlflow:3.17.0 ../containers/mlflow
+docker push europe-west6-docker.pkg.dev/swgr-515212/containers/mlflow:3.17.0
+terraform apply
+terraform output mlflow_url
 ```
 
-The notebooks in [`notebooks/`](notebooks/) read the local feature store through
-`FeatureSnapshotRepository`; open them in VS Code or Jupyter with the project's `.venv` kernel.
+### 3. Settings file
+
+```
+cp .env.cloud.example .env.cloud           # fill in POSTGRES_PASSWORD (Cloud SQL password of sharedUser)
+```
+
+The GitHub workflows need their own variables and secret, see [Schedule and CI](#schedule-and-ci).
 
 ## Run against the cloud
 
-The same commands on GCS, Cloud SQL and MLflow on Cloud Run, for repairs, backfills and checks.
-The workflows ([Schedule and CI](#schedule-and-ci)) are the normal path. These runs write
-production data: a weekly run registers a model version that can become champion, a nightly run
-replaces tomorrow's stored forecast.
-
-### One-time setup
-
-```
-gcloud auth application-default login           # credentials for the GCS client and the Cloud SQL Auth Proxy
-gcloud components install cloud-sql-proxy
-cp .env.cloud.example .env.cloud                # fill in POSTGRES_PASSWORD (Cloud SQL password of sharedUser)
-```
+The same commands as the quick start, on GCS, Cloud SQL and MLflow on Cloud Run, for repairs,
+backfills and checks. The workflows ([Schedule and CI](#schedule-and-ci)) are the normal path.
+These runs write production data: a weekly run registers a model version that can become
+champion, a nightly run replaces tomorrow's stored forecast.
 
 ### Each session
 
@@ -224,53 +261,38 @@ Start the tunnels you need, each in its own terminal, then point the code at `.e
 
 ```
 cloud-sql-proxy --port 5433 swgr-515212:europe-west6:swgr-pg            # Cloud SQL on 127.0.0.1:5433
-gcloud run services proxy mlflow --region europe-west6 --port 5002      # MLflow on http://localhost:5002
+gcloud run services proxy mlflow --region europe-west6 --port 5002      # MLflow UI and API on http://localhost:5002
 
 $env:ENV_FILE = ".env.cloud"          # PowerShell; back to local: Remove-Item Env:ENV_FILE
 export ENV_FILE=.env.cloud            # bash, zsh; back to local: unset ENV_FILE
 ```
 
-### Ingestion and transformation
+### Commands
 
-Needs the Cloud SQL tunnel.
+| Command | Tunnels | Writes |
+|---|---|---|
+| `uv run python -m src.ingestion.energy_balance all` | Cloud SQL | raw files to GCS, rows to Cloud SQL |
+| `uv run python -m src.ingestion.transform` | Cloud SQL | feature tables to Cloud SQL, feature Parquet to GCS |
+| `uv run python -m src.ingestion.baseline` | Cloud SQL | nothing, prints the persistence MAE |
+| `uv run python -m src.training.weekly` | MLflow | a model version in MLflow on Cloud Run |
+| `uv run python -m src.training.nightly` | both | tomorrow's forecast to Cloud SQL, run to MLflow |
 
-```
-uv run python -m src.ingestion.energy_balance all     # raw files to GCS, rows to Cloud SQL
-uv run python -m src.ingestion.transform              # feature tables to Cloud SQL, feature Parquet to GCS
-```
+The restore check only runs in [`restore_check.yml`](.github/workflows/restore_check.yml): it
+rebuilds into an empty Postgres, and a laptop run against Cloud SQL must not touch that.
 
-### Training
+### Notebooks
 
-`weekly` needs the MLflow tunnel; `nightly` needs both tunnels.
+Set `ENV_FILE` before the kernel starts: start VS Code from the shell above (`code .`), or run
+`import os; os.environ["ENV_FILE"] = ".env.cloud"` before the first import. Both notebooks pin the
+local snapshot of 29.11.2026. In GCS, snapshots with all feature columns start on 01.12.2026, so
+change `snapshot_day` in section 0.
 
-```
-uv run python -m src.training.weekly                  # GCS feature store, registers in MLflow on Cloud Run
-uv run python -m src.training.nightly                 # stores tomorrow's forecast in Cloud SQL, logs to MLflow
-```
-
-### Baseline and notebooks
-
-```
-uv run python -m src.ingestion.baseline               # persistence MAE from Cloud SQL (Cloud SQL tunnel)
-```
-
-For the notebooks, set `ENV_FILE` before the kernel starts: start VS Code from the shell above
-(`code .`), or run `import os; os.environ["ENV_FILE"] = ".env.cloud"` before the first import.
-Both notebooks are pinned to the local snapshot of 29.11.2026; in GCS, snapshots with all
-feature columns start on 01.12.2026, so change `snapshot_day` in section 0. The restore check
-only runs in [`restore_check.yml`](.github/workflows/restore_check.yml): it rebuilds into an empty
-Postgres, which a laptop run against Cloud SQL must not touch.
+# Pipeline
 
 ## Calculate Baseline
 
-```
-uv run python -m src.ingestion.baseline
-
-```
-
-
-MAE on the test period from 01.07.2026, snapshot 29.11.2026 (14,568 rows; the period grows
-every day). `baseline.py` prints the two persistence values.
+`uv run python -m src.ingestion.baseline` prints the two persistence values. MAE on the test
+period from 01.07.2026, snapshot 29.11.2026 (14,568 rows; the period grows every day):
 
 | Baseline | MAE (MW) |
 |---|---|
@@ -279,7 +301,7 @@ every day). `baseline.py` prints the two persistence values.
 | zero forecast (0 MW) | 64.97 |
 
 MS2 reported 96.09 and 94.26 MW on 11,187 rows. Persistence copies a whole day's swings, and
-MAE counts a swing at the wrong time twice, so it loses to the zero forecast.
+MAE counts a swing at the wrong time twice, so persistence loses to the zero forecast.
 
 
 ## Ingestion
@@ -291,10 +313,11 @@ uv run python -m src.ingestion.energy_balance all         # both, daily first (t
 uv run python -m src.ingestion.energy_balance rebuild     # no download: reload Postgres from the stored raw snapshots
 ```
 
-Every download is checked before it is stored. A file with no rows, without a timestamp or
-imbalance column, a daily file with less than half the rows of the previous one, or a yearly
-file that shrank goes to `raw/quarantine/` and is not loaded. A file with the same SHA-256 as
-the previous snapshot is not stored again. The result of each file goes to `raw.ingestion_log`.
+The pipeline checks every download before it stores it. A file with no rows, without a timestamp
+or imbalance column, a daily file with less than half the rows of the previous one, or a yearly
+file that shrank goes to `raw/quarantine/`, and the pipeline does not load it. A file with the
+same SHA-256 as the previous snapshot is not stored again. The result of each file goes to
+`raw.ingestion_log`.
 
 ## Data flow
 
@@ -316,10 +339,8 @@ is the only module that knows these keys.
 
 ## Transformation
 
-```
-uv run python -m src.ingestion.transform
-uv run python -m src.ingestion.transform --no-export     # tables only, no feature Parquet
-```
+`uv run python -m src.ingestion.transform --no-export` writes the tables only, without the
+feature Parquet.
 
 ## Restore check
 
@@ -337,11 +358,9 @@ differ from the newest stored feature table.
 ## Training
 
 ```
-uv run python -m src.training.weekly                       # search, test, register
 uv run python -m src.training.weekly --budget-minutes 5    # short search, for a quick check
-uv run python -m src.training.nightly                      # refit the champion, forecast tomorrow
 
-# Both take --as-of YYYY-MM-DD (default: today, UTC) and --no-mlflow
+# weekly and nightly both take --as-of YYYY-MM-DD (default: today, UTC) and --no-mlflow
 # (no tracking server: nothing is logged, nightly uses the default settings)
 ```
 
@@ -372,9 +391,9 @@ MLflow UI. The next weekly run becomes the first champion.
 
 **Result** (snapshot 29.11.2026, [`notebooks/training.ipynb`](notebooks/training.ipynb)): the model
 beats persistence by about 25 MW. Against the zero forecast it wins when the imbalance holds a
-level over the day (12 to 24 % skill in autumn 2025) and is level in calm months (test period
-from 01.07.2026: -0.8 %, -0.6 % in an earlier run of the time-limited search). Weather forecasts for D+1 are the information the features lack; they
-are out of scope for this project.
+level over the day (12 to 24 % skill in autumn 2025) and draws in calm months (test period
+from 01.07.2026: -0.8 %, -0.6 % in an earlier run of the time-limited search). The features lack
+weather forecasts for D+1, which are out of scope for this project.
 
 ## Schedule and CI
 
@@ -388,7 +407,7 @@ are out of scope for this project.
 The nightly job, the restore check and the weekly training share the concurrency group
 `swgr-pipeline`, so none of them reads a half-written nightly run.
 
-**How the nightly run is started.** GitHub's own `schedule` trigger runs late or skips runs, so
+**How the nightly run starts.** GitHub's own `schedule` trigger runs late or skips runs, so
 [cron-job.org](https://cron-job.org) calls the
 [workflow dispatch API](https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event)
 every night:
@@ -400,8 +419,8 @@ Body: {"ref": "main"}
 ```
 
 **Login to GCP.** The workflows sign in through
-[Workload Identity Federation](https://github.com/google-github-actions/auth), so no
-service-account key is stored in GitHub. Cloud SQL is reached through the
+[Workload Identity Federation](https://github.com/google-github-actions/auth), so GitHub stores no
+service-account key. They reach Cloud SQL through the
 [Cloud SQL Auth Proxy](https://cloud.google.com/sql/docs/postgres/sql-proxy) on `127.0.0.1:5432`.
 
 | GitHub setting | Kind | Used for |
@@ -412,64 +431,6 @@ service-account key is stored in GitHub. Cloud SQL is reached through the
 | `CLOUDSQL_INSTANCE` | variable | Cloud SQL connection name for the proxy |
 | `MLFLOW_TRACKING_URI` | variable | MLflow server for `train.yml` and step 7 of `daily_ingest_batch.yml` (`terraform output mlflow_url`), also the ID token's audience; unset means `--no-mlflow` |
 | `POSTGRES_PASSWORD` | secret | Cloud SQL password of `sharedUser` |
-
-## Infrastructure (Terraform)
-
-The GCP resources are described in [`terraform/`](terraform/). They were first created by hand;
-[`imports.tf`](terraform/imports.tf) adopts them without recreating them, and the bucket, the Cloud
-SQL instance and both databases carry `prevent_destroy`.
-
-```
-cd terraform
-gcloud auth application-default login     # once
-terraform init
-terraform plan                             # must show no change for the imported resources
-terraform apply
-```
-
-| File | Resources |
-|---|---|
-| `storage.tf` | Bucket `swgr-515212-swgr` (raw snapshots, feature store, MLflow artifacts) |
-| `sql.tf` | Cloud SQL instance `swgr-pg`, databases `swgr` and `mlflow` |
-| `github_actions.tf` | How GitHub Actions sign in: service account `gh-pipeline`, Workload Identity pool and provider for this repository, its roles |
-| `mlflow.tf` | MLflow on Cloud Run (private, 0 to 1 instances), its image registry, service account, database user and secret, invoker permission for `gh-pipeline` |
-
-The state lives in the versioned bucket `swgr-515212-tfstate`, never in git. The MLflow database
-password is ephemeral: Terraform generates it during apply and passes it only to write-only fields
-(the SQL user and the Secret Manager secret), so it is not stored in the state either. Raise
-`mlflow_db_password_version` to rotate it. Provider versions are pinned in `.terraform.lock.hcl`.
-
-First deployment of MLflow (the image must exist before the service):
-
-```
-terraform apply -target="google_artifact_registry_repository.containers"
-gcloud auth configure-docker europe-west6-docker.pkg.dev
-docker build -t europe-west6-docker.pkg.dev/swgr-515212/containers/mlflow:3.17.0 ../containers/mlflow
-docker push europe-west6-docker.pkg.dev/swgr-515212/containers/mlflow:3.17.0
-terraform apply
-terraform output mlflow_url
-```
-
-Open the UI with `gcloud run services proxy mlflow --region europe-west6 --port 5002`, then
-http://localhost:5002.
-
-### Servers
-| Server | url |
-|---|---|
-| PostgresSQL | `localhost:5432` from your machine, `postgres:5432` from other containers |
-| PGAdmin | http://localhost:8085 |
-| Minio Objectstore | http://localhost:9000 (S3 API) |
-| MLFlow | http://localhost:5001, `http://mlflow:5001` from other containers |
-| development | VS Code, servers are accessible. With above links. |
-
-### Login PGAdmin
-
-Server needs to be loaded manually, if interaction with PostgresSQL DB is required.
-
-| Connection | Address used |
-|---|---|
-| Your laptop's browser → pgAdmin | `http://localhost:8085` | 
-| pgAdmin container → PostgreSQL container | Host `postgres`, port `5432`, user `sharedUser`, password `in .env` | 
 
 # Tests
 
@@ -492,7 +453,7 @@ inside the Docker `test` stage.
 - [`tests/test_training.py`](tests/test_training.py) checks the training periods (22:45 cutoff,
   test month, five contiguous folds), the recency weights, the scores, every branch of the
   champion rule, the single tree count of the search, and that a fit never uses a target after
-  its cutoff. Each test was proven by breaking the code on purpose.
+  its cutoff. We broke the code on purpose once per test to see it fail.
 - [`tests/data/`](tests/data/README.md) holds two-week slices of the real 2025 file around
   each DST change and an error copy of the autumn slice. Its README lists every injected error
   and the expected result. Regenerate the files with `uv run python tests/data/make_test_files.py`.
@@ -553,35 +514,35 @@ pyproject.toml + uv.lock
 
 Due: 01.10.2026
 
-All docs are in the docs. Folder.
+The proposals are in [`docs/`](docs/).
 
 
 ## M2 Feature Pipeline
 
 Due: 05.11.2026
 
-**Deliverable** — working feature pipeline:
-1.  Automated data ingestion from a live source (+backfill)
-2.  Feature engineering & storage (feature store or versioned Parquet/GCS)
-3. Scheduled execution (GitHub Actions / Airflow) — not manual
+**Deliverable**: working feature pipeline
+1. Automated data ingestion from a live source (+backfill)
+2. Feature engineering & storage (feature store or versioned Parquet/GCS)
+3. Scheduled execution (GitHub Actions / Airflow), not manual
 4. Docker image, pinned deps, informative README
 
 *ALSO IN THE REPO*
-– Summary of what you have achieved in this milestone
-– Response to MS1 reviewer comments
+- Summary of what you have achieved in this milestone
+- Response to MS1 reviewer comments
 
-**Working Summary** (Updated as tasks are completed)
+**Working Summary** (updated as tasks are completed)
 1. Environment Setup
-2. Docker Compose for the development environment. 
+2. Docker Compose for the development environment.
     - PostgreSQL (Cloud SQL later, for feature table)
-    - PGAdmin (Development connection to PostgreSQL)
-    - Local Minio Storage (GCS later)
-    - MLFlow local, but not yet used.
-3. Ingestion Scripts 
+    - pgAdmin (development connection to PostgreSQL)
+    - Local MinIO storage (GCS later)
+    - MLflow local, but not yet used.
+3. Ingestion Scripts
 4. Feature Engineering
-5. Cloud Setup - (moved to M3)
+5. Cloud Setup (moved to M3)
 6. Scheduled Execution (GitHub actions)
-7. ReadMe, MS1 Response
+7. README, MS1 Response
 
 
 ## M3 Training Pipeline
@@ -596,8 +557,8 @@ Due: 03.12.2026
 5. Auto-retrain trigger (GitHub Actions)
 
 *ALSO IN THE REPO*
-– Summary of what you have achieved in this milestone
-– Response to MS2 reviewer comments
+- Summary of what you have achieved in this milestone
+- Response to MS2 reviewer comments
 
 ## M4 Live system
 
